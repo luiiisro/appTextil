@@ -5,8 +5,7 @@
 <a href="#s4">4. Ensayar una entrada sin doble captura</a>
 <a href="#s5">5. Comprobar diferencias antes de ajustar</a>
 <a href="#s6">6. Otras operaciones</a>
-<a href="#s7">7. Reproducir la fase V</a>
-<a href="#s8">8. Guardado, respaldo y pruebas</a>
+<a href="#s7">7. Guardado, respaldo y pruebas</a>
 </nav>
 <h2 id="s1">1. Abrir la aplicación en Windows</h2>
 <p>Extraiga el ZIP completo en una carpeta donde pueda escribir, por ejemplo Documentos. Se necesita Python 3.8 o posterior con SQLite. No se requieren paquetes adicionales, servidor remoto, licencias ni conexión a Internet para usar el programa. Con Python instalado, abra Abrir_en_Windows.bat. Si el navegador no aparece, copie en el navegador la dirección local impresa en la ventana. En macOS o Linux ejecute python3 iniciar.py desde la carpeta extraída. Mantenga abierta la ventana del programa mientras trabaja.</p>
@@ -33,10 +32,7 @@
 <p>En Programa de conteos se ve el intervalo de la clase A, B o C, el último corte y la fecha propuesta por bulto y SKU. El primer conteo se programa de inmediato para los bultos sin corte. El jefe revisa las ubicaciones, cobertura y excepciones para decidir cuántos eventos caben en cada jornada. Las posiciones especiales de preparación, personalización y revisión son estados de custodia del prototipo. Su parámetro interno de capacidad no representa una medición física de los espacios de la empresa.</p>
 <h2 id="s6">6. Otras operaciones</h2>
 <p>Trasladar bulto cambia una dirección conservando el contenido. Dividir bulto cierra el original y crea dos derivados con el mismo lote. El primer derivado recibe las cantidades declaradas por SKU y el segundo el resto. Ambos quedan retenidos para verificación. La capacidad de la posición debe admitir ambos derivados. Una salida sin venta exige motivo, soporte y autorización. Una devolución del cliente se vincula a su línea despachada y entra a revisión. La consulta de existencias ordena los bultos por SKU y fecha de ingreso. La persona que prepara el pedido comprueba la compatibilidad de lote y selecciona el bulto.</p>
-<h2 id="s7">7. Reproducir la fase V</h2>
-<p>Abra Fase V. El caso central muestra 20 h-persona brutas liberadas al mes y 33 h de controles. La diferencia es –13 h/mes y el VAN económico a tres años es –2.511,07 USD. El VAN de caja es –478,42 USD bajo el supuesto de nómina existente y sin pagos de personal evitados. Cambie solo el volumen a 100 pedidos y 100 lotes: el VAN económico pasa a –944,35 USD. Al volver a entrar en la pantalla se recuperan los supuestos centrales. El simulador no toma la actividad ficticia como una medición real. Para el informe de campo se requieren observaciones antes y después en condiciones comparables.</p>
-<figure><img src="fase_v.png" alt="Resultados del escenario central"><figcaption>Escenario central a tres años. Las horas de control superan las horas liberadas en 13 horas-persona al mes.</figcaption></figure>
-<h2 id="s8">8. Guardado, respaldo y pruebas</h2>
+<h2 id="s7">7. Guardado, respaldo y pruebas</h2>
 <p>Los movimientos se conservan en datos/almacen.sqlite3. Jefatura puede descargar un respaldo desde Consultas. Para ensayar su recuperación sin afectar el original, extraiga otra copia del programa en una carpeta nueva, cree en ella la subcarpeta datos, coloque allí el respaldo con el nombre almacen.sqlite3 y abra esa segunda copia. Verifique la última operación del historial y el saldo de las referencias elegidas. Un CSV sirve para analizar una vista; la base SQLite permite recuperar relaciones, cuentas, adjuntos e historial. Para una demostración independiente con datos ficticios, extraiga el ZIP en una carpeta nueva.</p>
 <p>Con Python se pueden ejecutar las pruebas automáticas del paquete mediante python pruebas.py (en Windows también py -3 pruebas.py). Emplean bases desechables y prueban reservas simultáneas, confirmación repetida, custodia, despacho parcial, recuentos, ajustes, división de bultos y respaldo.</p>
 <p>El prototipo funciona en un solo equipo. La empresa debe validar sus equipos, los permisos del sistema operativo sobre la carpeta de datos, las personas responsables y el saldo inicial antes de un piloto real. El estudio de tiempos y la evaluación económica están explicados en las fases IV y V de la memoria.</p>
