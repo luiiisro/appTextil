@@ -6,7 +6,7 @@ Aplicación de inventario de producto terminado con interfaz en español para te
 
 Instale Python 3.8 o posterior. Descargue el código desde **Code → Download ZIP**, extraiga la carpeta y ejecute `python iniciar.py` en ella (en macOS y Linux, use `python3`). En Windows también puede abrir Abrir_en_Windows.bat. El navegador mostrará el formulario de la primera cuenta.
 
-En Windows de 64 bits, el ejecutable **AlmacenTextil_actualizado.exe** del paquete de entrega incluye Python. Guarda el inventario en `%LOCALAPPDATA%/AlmacenTextil/datos` y admite `ALMACEN_DATOS` para elegir otra carpeta. Cierre la versión anterior antes de abrir la nueva. Para usar el ejecutable en red, siga las instrucciones siguientes y sustituya `python iniciar.py` por `.\AlmacenTextil_actualizado.exe` en cada comando.
+En Windows de 64 bits, el ejecutable **AlmacenTextil_mejorado.exe** del paquete de entrega incluye Python. Guarda el inventario en `%LOCALAPPDATA%/AlmacenTextil/datos` y admite `ALMACEN_DATOS` para elegir otra carpeta. Cierre la versión anterior antes de abrir la nueva. Para usar el ejecutable en red, siga las instrucciones siguientes y sustituya `python iniciar.py` por `.\AlmacenTextil_mejorado.exe` en cada comando.
 
 ## Usar el teléfono en la misma red
 
@@ -28,6 +28,12 @@ python iniciar.py --sin-navegador
 En un servidor con Python, monte una carpeta persistente y configure ALMACEN_DATOS con su ruta absoluta. Configure ALMACEN_URL con el origen HTTPS que utilizarán los teléfonos y PORT con el puerto interno. Ejecute una vez `python3 iniciar.py --crear-jefatura` con esa carpeta y luego `python3 iniciar.py --sin-navegador`. Coloque un proxy HTTPS delante del proceso que conserve la cabecera Host y restrinja el puerto interno al proxy. Mantenga una instancia del servicio y configure su reinicio automático en el alojamiento. El repositorio de GitHub distribuye los archivos. El enlace de acceso operativo corresponde al servidor.
 
 La base de datos se llama almacen.sqlite3. Para continuar con un inventario anterior, descargue su respaldo desde la cuenta de jefatura y colóquelo con ese nombre en una carpeta de datos nueva antes del primer arranque. Conserve los respaldos y documentos operativos fuera del repositorio.
+
+## Recepciones y consultas
+
+Desde Consultas → Recepciones, el autor puede corregir un folio pendiente o devuelto. Administración o Jefatura puede validar el folio de otra persona o solicitar una corrección con un motivo. Cada paso queda en el historial y las unidades ingresan al inventario al validarse el folio.
+
+La búsqueda ignora mayúsculas y acentos. El CSV incluye el conjunto completo de coincidencias. Durante el conteo ciego y el recuento, la aplicación oculta las cifras del SKU y bulto afectados en Existencias, la exportación y el rótulo. El historial oculta la primera observación hasta terminar el recuento o vencer el corte.
 
 ## Verificación
 

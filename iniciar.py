@@ -1,11 +1,10 @@
 """Aplicación local del proyecto de grado. Ejecutar con Python 3.8 o posterior."""
-import html, csv, io, json, secrets, sqlite3, sys, time, webbrowser, threading, tempfile
+import html, csv, io, json, secrets, sqlite3, sys, time, unicodedata, webbrowser, threading, tempfile
 from contextlib import closing
-from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs, quote
+from urllib.parse import urlsplit, parse_qs
 import os
 from getpass import getpass
 import motor
@@ -20,7 +19,88 @@ def report(db,name,role):
     if name in ('Resultados de conteo','Historial'):
         motor.guard_role(role,'Administración','Jefatura')
     cur=db.execute(motor.REPORTS[name])
-    return {'columns':[c[0] for c in cur.description],'rows':[list(r) for r in cur]}
+    columns=[c[0] for c in cur.description]
+    rows=[list(r) for r in cur]
+    hidden=0
+    if name in ('Existencias','Resultados de conteo','Historial'):
+        cuts=motor.blind_counts(db)
+        protected={(c['bag'],c['sku']) for c in cuts}
+        if name in ('Existencias','Resultados de conteo') and protected:
+            bag, sku = (columns.index(k) for k in ('Bulto','SKU'))
+            fields=('Físico','Comprometido','Disponible') if name=='Existencias' else ('Registro','Conteo','Diferencia','Recuento')
+            indexes=[columns.index(field) for field in fields]
+            for row in rows:
+                if (row[bag],row[sku]) in protected:
+                    for index in indexes:
+                        row[index]=None
+                    hidden+=1
+        if name=='Historial' and cuts:
+            ids={c['id'] for c in cuts}
+            for row in rows:
+                if row[3] in ('contar','recontar') and json.loads(row[4]).get('conteo') in ids:
+                    row[4]='Observación protegida durante el conteo.'
+                    hidden+=1
+    return {'columns':columns,'rows':rows,'protegidas':hidden}
+
+def search_report(rows, query):
+    def normalize(value):
+        return ''.join(char for char in unicodedata.normalize('NFD', value.lower())
+                       if not '\u0300'<=char<='\u036f')
+    words=normalize(query).split()
+    if not words:
+        return rows
+    result=[]
+    for row in rows:
+        content=normalize(' '.join(str(cell) for cell in row if cell is not None))
+        if all(word in content for word in words):
+            result.append(row)
+    return result
+
+def form_options(db, action, user, role):
+    options={}
+
+    def choices(field, query, params=()):
+        options[field]=[list(row) for row in db.execute(query, params)]
+
+    if action in ('recepcion','corregir_recepcion','traslado','liberar'):
+        choices('posicion', """SELECT p.id, printf('%d de %d ocupadas',COUNT(b.id),p.cap) FROM pos p
+            LEFT JOIN bag b ON b.pos=p.id AND b.state<>'Cerrado'
+            WHERE p.id NOT IN ('PREPARACION','PERSONALIZACION','REVISION') GROUP BY p.id ORDER BY p.id""")
+    if action in ('recepcion','corregir_recepcion','verificar','dividir','linea','salida','abrir_conteo'):
+        choices('sku','SELECT id,descr FROM sku ORDER BY id')
+    if action in ('traslado','reservar','verificar','liberar','dividir','salida','abrir_conteo'):
+        states={
+            'traslado':('Disponible',), 'reservar':('Disponible',),
+            'verificar':('Pendiente de verificar',), 'liberar':('Verificado','En revisión'),
+            'dividir':('Disponible',), 'salida':('Disponible',),
+            'abrir_conteo':('Disponible','Pendiente de verificar','Verificado','En revisión'),
+        }[action]
+        marks=','.join('?' for _ in states)
+        choices('bulto', f"SELECT id,pos FROM bag WHERE state IN ({marks}) ORDER BY entered,id", states)
+    if action in ('aceptar','rechazar_recepcion'):
+        motor.guard_role(role,'Administración','Jefatura')
+        choices('folio',"SELECT id,bag FROM receipt WHERE state='Pendiente' AND author<>? ORDER BY rowid DESC",(user,))
+    if action=='corregir_recepcion':
+        choices('folio',"SELECT id,bag || ' · ' || state FROM receipt WHERE state IN ('Pendiente','Rechazada') AND author=? ORDER BY rowid DESC",(user,))
+    if action in ('reservar','devolucion'):
+        choices('linea','SELECT id,ord || \' · \' || sku FROM line ORDER BY rowid DESC')
+    if action in ('extraer','enviar','regresar','despachar','cancelar'):
+        stages={
+            'extraer':('Reservada',), 'enviar':('Preparada',), 'regresar':('En personalización',),
+            'despachar':('Preparada',), 'cancelar':('Reservada','Preparada'),
+        }[action]
+        marks=','.join('?' for _ in stages)
+        choices('reserva',f"SELECT id,bag || ' · ' || stage FROM allocation WHERE qty>0 AND stage IN ({marks}) ORDER BY rowid DESC",stages)
+    if action=='abrir_conteo':
+        choices('contador','SELECT name,role FROM users ORDER BY name')
+    if action in ('contar','recontar','ajustar'):
+        condition, params = {
+            'contar':("state='Abierto' AND counter=?", (user,)),
+            'recontar':("state='Recontar' AND counter<>?", (user,)),
+            'ajustar':("state='Revisar'", ()),
+        }[action]
+        choices('conteo',f"SELECT id,bag || ' · ' || sku FROM countjob WHERE {condition} ORDER BY rowid DESC",params)
+    return options
 class App(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def output(self,blob,ctype='application/json; charset=utf-8',status=200,headers=()):
@@ -47,21 +127,37 @@ class App(BaseHTTPRequestHandler):
                 return self.output((ROOT/name).read_bytes(),typ+'; charset=utf-8')
             with closing(motor.connect(self.server.database)) as db:
                 if path=='/estado':return self.output({'inicio':not db.execute('SELECT 1 FROM users').fetchone(),'sesion':sid})
-                motor.require(sid,'Inicie sesión.')
+                if not sid:return self.output({'error':'La sesión terminó. Vuelva a entrar.'}, status=401)
                 user,role=sid;args=parse_qs(u.query)
+                if path=='/opciones':
+                    return self.output(form_options(db,args.get('accion',[''])[0],user,role))
+                if path=='/recepcion':
+                    folio=args.get('folio',[''])[0]
+                    db.execute('BEGIN')
+                    receipt=(motor.receipt_draft(db,folio,user) if args.get('editar')==['1']
+                             else motor.receipt_review(db,folio,user,role))
+                    note=db.execute('SELECT reason FROM receipt_feedback WHERE receipt=?',(folio,)).fetchone()
+                    return self.output(dict(folio=folio,bulto=receipt['bag'],posicion=receipt['pos'],lote=receipt['lot'],
+                        fecha=receipt['entered'],detalle=json.loads(receipt['lines']),soporte=receipt['doc'],
+                        archivo=bool(receipt['attachment']),autor=receipt['author'],motivo=note['reason'] if note else '',
+                        revision=motor.receipt_revision(db,receipt)))
                 if path=='/datos':
+                    db.execute('BEGIN')
                     name=args.get('vista',['Existencias'])[0];return self.output(report(db,name,role))
                 if path=='/csv':
+                    db.execute('BEGIN')
                     name=args.get('vista',['Existencias'])[0];r=report(db,name,role);buf=io.StringIO()
                     w=csv.writer(buf,delimiter=';')
-                    for row in [r['columns'],*r['rows']]:
+                    for row in [r['columns'],*search_report(r['rows'],args.get('buscar',[''])[0])]:
                         w.writerow(["'"+v if isinstance(v,str) and v[:1] in ('=','+','-','@','\t','\r') else v for v in row])
                     return self.output(buf.getvalue().encode('utf-8-sig'),'text/csv; charset=utf-8',headers=[('Content-Disposition','attachment; filename="consulta.csv"')])
                 if path=='/rotulo':
+                    db.execute('BEGIN')
                     bid=args.get('bulto',[''])[0];b=motor.getbag(db,bid)
                     rows=db.execute('SELECT i.sku,s.descr,i.qty FROM item i JOIN sku s ON s.id=i.sku WHERE i.bag=? ORDER BY i.sku',(bid,))
+                    blind={c['sku'] for c in motor.blind_counts(db) if c['bag']==bid}
                     esc=lambda v:html.escape(str(v))
-                    table=''.join('<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td><td>'+esc(r[2])+'</td></tr>' for r in rows)
+                    table=''.join('<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td><td>'+esc('En conteo' if r[0] in blind else r[2])+'</td></tr>' for r in rows)
                     doc=('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rótulo '+esc(bid)+'</title>'
                          '<style>body{font:16px Arial;max-width:580px;margin:24px}td,th{border:1px solid #777;padding:8px;text-align:left}table{border-collapse:collapse}@media print{button{display:none}}</style>'
                          '<h1>Bulto '+esc(bid)+'</h1><p>Lote '+esc(b['lot'])+' · Ingreso '+esc(b['entered'])+'</p><p>Estado: '+esc(b['state'])+'</p>'
@@ -89,7 +185,7 @@ class App(BaseHTTPRequestHandler):
                 token=secrets.token_urlsafe(32)
                 with LOCK:SESSIONS[token]=(name,role,time.time()+8*3600)
                 return self.output({'mensaje':'Sesión iniciada.'},headers=[('Set-Cookie','sid='+token+'; HttpOnly; SameSite=Strict; Path=/'+('; Secure' if origin.startswith('https://') else ''))])
-            motor.require(sid,'Inicie sesión.')
+            if not sid:return self.output({'error':'La sesión terminó. Vuelva a entrar.'}, status=401)
             if path=='/salir':
                 c=SimpleCookie();c.load(self.headers.get('Cookie',''))
                 with LOCK:SESSIONS.pop(c['sid'].value,None)

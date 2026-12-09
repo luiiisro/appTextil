@@ -1,7 +1,6 @@
 """Inventario local de producto terminado. Solo se utiliza la biblioteca estándar."""
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
-from pathlib import Path
 import base64, hashlib, hmac, json, secrets, sqlite3, uuid
 
 SCHEMA = """
@@ -11,17 +10,24 @@ CREATE TABLE IF NOT EXISTS pos(id TEXT PRIMARY KEY, cap INTEGER CHECK(cap>0));
 CREATE TABLE IF NOT EXISTS bag(id TEXT PRIMARY KEY, pos TEXT REFERENCES pos(id), lot TEXT, entered TEXT, state TEXT, opened_by TEXT);
 CREATE TABLE IF NOT EXISTS item(bag TEXT REFERENCES bag(id), sku TEXT REFERENCES sku(id), qty INTEGER CHECK(qty>=0), PRIMARY KEY(bag,sku));
 CREATE TABLE IF NOT EXISTS receipt(id TEXT PRIMARY KEY, bag TEXT, pos TEXT, lot TEXT, entered TEXT, lines TEXT, doc TEXT, attachment BLOB, author TEXT, state TEXT);
+CREATE TABLE IF NOT EXISTS receipt_feedback(receipt TEXT PRIMARY KEY REFERENCES receipt(id), reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS line(id TEXT PRIMARY KEY, ord TEXT REFERENCES orders(id), sku TEXT REFERENCES sku(id), requested INTEGER, sent INTEGER DEFAULT 0, cancelled INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS allocation(id TEXT PRIMARY KEY, line TEXT REFERENCES line(id), bag TEXT REFERENCES bag(id), qty INTEGER CHECK(qty>=0), stage TEXT, guide TEXT);
 CREATE TABLE IF NOT EXISTS countjob(id TEXT PRIMARY KEY, bag TEXT, sku TEXT, baseline INTEGER, stamp INTEGER, counter TEXT, physical INTEGER, checked_by TEXT, check_qty INTEGER, state TEXT);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, time TEXT, actor TEXT, action TEXT, token TEXT UNIQUE, detail TEXT, result TEXT);
 """
+SPECIAL_POSITIONS = ('PREPARACION', 'PERSONALIZACION', 'REVISION')
+COUNT_MOVEMENTS = ('aceptar', 'traslado', 'extraer', 'enviar', 'regresar', 'despachar',
+                   'cancelar', 'liberar', 'ajustar', 'dividir', 'devolucion', 'salida')
+
 def require(test, msg):
     if not test:
         raise ValueError(msg)
 def field(data, name):
-    val=str(data.get(name,'')).strip()
+    val=data.get(name, '')
+    require(isinstance(val, str), 'Revise el campo '+name+'.')
+    val=val.strip()
     require(val and len(val)<=300, 'Revise el campo '+name+'.')
     return val
 def units(data,name='cantidad',zero=False):
@@ -74,7 +80,10 @@ def log(db,user,action,key,data,result):
         (datetime.now(timezone.utc).isoformat(timespec='seconds'),user,action,key,json.dumps(data,ensure_ascii=False,sort_keys=True),result))
 def bundle(data):
     pairs={}
-    for row in field(data,'detalle').splitlines():
+    detail=data.get('detalle', '')
+    require(isinstance(detail, str) and 0<len(detail.strip())<=30000,
+            'Indique el detalle de prendas (hasta 30.000 caracteres).')
+    for row in detail.strip().splitlines():
         code,sep,q=row.rpartition('=')
         require(sep and code.strip() and code.strip() not in pairs,'Utilice una línea por SKU, en formato SKU=cantidad.')
         pairs[code.strip()]=units({'q':q},'q',True)
@@ -105,12 +114,74 @@ def finishbag(db,b,user,verify=False):
         db.execute("UPDATE bag SET state='Pendiente de verificar',opened_by=? WHERE id=?",(user,b))
 def guard_role(role,*accepted):
     require(role in accepted,'La cuenta no tiene permiso para esta operación.')
+
+def receipt_draft(db, folio, user):
+    return one(db, "SELECT * FROM receipt WHERE id=? AND author=? AND state IN ('Pendiente','Rechazada')",
+               (folio, user), 'Seleccione una recepción pendiente o rechazada de su cuenta.')
+
+def receipt_review(db, folio, user, role):
+    guard_role(role, 'Administración', 'Jefatura')
+    receipt=one(db, "SELECT * FROM receipt WHERE id=? AND state='Pendiente'", (folio,))
+    require(receipt['author']!=user, 'La recepción debe revisarla otra persona.')
+    return receipt
+
+def receipt_revision(db, receipt):
+    values=[receipt[k] for k in receipt.keys() if k!='attachment']
+    feedback=db.execute('SELECT reason FROM receipt_feedback WHERE receipt=?', (receipt['id'],)).fetchone()
+    if feedback:
+        values.append(feedback['reason'])
+    digest=hashlib.sha256(json.dumps(values,ensure_ascii=False).encode())
+    digest.update(receipt['attachment'] or b'')
+    return digest.hexdigest()
+
+def check_receipt_revision(db, receipt, data):
+    if 'revision' in data:
+        require(data['revision']==receipt_revision(db,receipt),
+                'La recepción cambió. Vuelva a cargar el folio para revisar su versión actual.')
+
+def receipt_values(db, data, previous=None):
+    lines=bundle(data)
+    require(all(q>0 for q in lines.values()), 'Una entrada requiere cantidades positivas.')
+    for sku in lines:
+        one(db, 'SELECT id FROM sku WHERE id=?', (sku,), f'El SKU {sku} no existe en Referencias.')
+    folio, bag, position, lot, entered, document = (field(data, name) for name in
+        ('folio', 'bulto', 'posicion', 'lote', 'fecha', 'soporte'))
+    try:
+        require(date.fromisoformat(entered).isoformat()==entered, 'Fecha inválida.')
+    except ValueError:
+        raise ValueError('Indique una fecha válida en formato AAAA-MM-DD.') from None
+    require(position not in SPECIAL_POSITIONS, 'Elija una posición de almacenamiento.')
+    space(db, position)
+    require(not db.execute('SELECT 1 FROM bag WHERE id=?', (bag,)).fetchone(),
+            'El código de bulto ya existe. Use un código nuevo.')
+    require(not db.execute("SELECT 1 FROM receipt WHERE bag=? AND id<>? AND state='Pendiente'",
+                           (bag, folio)).fetchone(), 'El bulto ya figura en otra recepción pendiente.')
+    attached=previous['attachment'] if previous is not None else b''
+    if data.get('archivo'):
+        attached=base64.b64decode(data['archivo'], validate=True)
+        require(len(attached)<=2*1024*1024, 'El soporte supera 2 MB.')
+        require(attached.startswith(b'%PDF-'), 'El soporte debe ser PDF.')
+    elif data.get('quitar_archivo')=='1':
+        attached=b''
+    return bag, position, lot, entered, json.dumps(lines), document, attached
+
+def last_count_movement(db):
+    marks=','.join('?' for _ in COUNT_MOVEMENTS)
+    return db.execute(f'SELECT COALESCE(MAX(seq),0) FROM audit WHERE action IN ({marks})',
+                      COUNT_MOVEMENTS).fetchone()[0]
+
+def blind_counts(db):
+    return db.execute("SELECT id,bag,sku FROM countjob WHERE stamp>=? AND state IN ('Abierto','Recontar')",
+                      (last_count_movement(db),)).fetchall()
+
 def operate(path,user,action,data,key):
     require(isinstance(key,str) and 8<=len(key)<=120,'Folio técnico inválido.')
+    require(isinstance(action,str) and isinstance(data,dict),'Indique una operación válida.')
     with write(path) as db:
         role=one(db,'SELECT role FROM users WHERE name=?',(user,))[0]
         safe={k:v for k,v in data.items() if k not in ('clave','archivo')}
         if data.get('archivo'):
+            require(isinstance(data['archivo'],str),'El soporte debe ser PDF.')
             safe['huella_soporte']=hashlib.sha256(data['archivo'].encode()).hexdigest()
         old=db.execute('SELECT * FROM audit WHERE token=?',(key,)).fetchone()
         if old:
@@ -129,20 +200,31 @@ def apply(db,user,role,a,d):
     elif a=='posicion':
         guard_role(role,'Jefatura');db.execute('INSERT INTO pos VALUES(?,?)',(f('posicion'),units(d,'capacidad')))
     elif a=='recepcion':
-        lines=bundle(d);require(all(q>0 for q in lines.values()),'Una entrada requiere cantidades positivas.')
-        for s in lines:one(db,'SELECT id FROM sku WHERE id=?',(s,))
-        dt=f('fecha');date.fromisoformat(dt);pos=f('posicion');require(pos not in ('PREPARACION','PERSONALIZACION','REVISION'),'Elija una posición de almacenamiento.');space(db,pos)
-        attached=base64.b64decode(d.get('archivo',''),validate=True)
-        require(len(attached)<=2*1024*1024,'El soporte supera 2 MB.')
-        if attached:require(attached.startswith(b'%PDF-'),'El soporte debe ser PDF.')
-        db.execute("INSERT INTO receipt VALUES(?,?,?,?,?,?,?,?,?, 'Pendiente')",(f('folio'),f('bulto'),pos,f('lote'),dt,json.dumps(lines),f('soporte'),attached,user))
+        db.execute("INSERT INTO receipt VALUES(?,?,?,?,?,?,?,?,?, 'Pendiente')",
+                   (f('folio'), *receipt_values(db, d), user))
+        return 'Recepción registrada. Quedó pendiente de validación.'
+    elif a=='corregir_recepcion':
+        folio=f('folio');previous=receipt_draft(db, folio, user)
+        check_receipt_revision(db, previous, d)
+        db.execute("UPDATE receipt SET bag=?,pos=?,lot=?,entered=?,lines=?,doc=?,attachment=?,state='Pendiente' WHERE id=?",
+                   (*receipt_values(db, d, previous), folio))
+        db.execute('DELETE FROM receipt_feedback WHERE receipt=?', (folio,))
+        return 'Recepción corregida y enviada de nuevo a validación.'
+    elif a=='rechazar_recepcion':
+        folio=f('folio');reason=f('motivo')
+        receipt=receipt_review(db, folio, user, role)
+        check_receipt_revision(db, receipt, d)
+        db.execute("UPDATE receipt SET state='Rechazada' WHERE id=?", (folio,))
+        db.execute('INSERT INTO receipt_feedback VALUES(?,?) ON CONFLICT(receipt) DO UPDATE SET reason=excluded.reason',
+                   (folio, reason))
+        return 'Recepción devuelta al autor para corregir. No se incorporaron unidades.'
     elif a=='aceptar':
-        guard_role(role,'Administración','Jefatura')
-        r=one(db,"SELECT * FROM receipt WHERE id=? AND state='Pendiente'",(f('folio'),))
-        require(user!=r['author'],'La recepción debe validarla otra persona.')
+        r=receipt_review(db, f('folio'), user, role)
+        check_receipt_revision(db, r, d)
         newbag(db,r['bag'],r['pos'],r['lot'],r['entered'])
         for s,q in json.loads(r['lines']).items():change(db,r['bag'],s,q)
         db.execute("UPDATE receipt SET state='Aceptada' WHERE id=?",(r['id'],))
+        return 'Recepción validada. Las unidades ya figuran en existencias.'
     elif a=='traslado':
         b=getbag(db,f('bulto'));p=f('posicion')
         require(b['state']=='Disponible' and b['pos']!=p,'Se requiere un bulto disponible y un destino distinto.')
@@ -192,26 +274,32 @@ def apply(db,user,role,a,d):
     elif a=='abrir_conteo':
         b=getbag(db,f('bulto'));s=f('sku');one(db,'SELECT id FROM sku WHERE id=?',(s,));one(db,'SELECT name FROM users WHERE name=?',(f('contador'),))
         require(b['state']!='Cerrado','El bulto está cerrado.')
+        require(b['pos'] not in ('PREPARACION','PERSONALIZACION'),
+                'Seleccione un bulto en almacén o revisión. Concilie las unidades comprometidas desde Pedidos.')
         require(not db.execute("SELECT 1 FROM countjob WHERE bag=? AND sku=? AND state IN ('Abierto','Recontar','Revisar')",(b['id'],s)).fetchone(),'Ya hay un conteo abierto para este bulto y SKU.')
         seq=db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM audit').fetchone()[0]
         db.execute("INSERT INTO countjob VALUES(?,?,?,?,?,?,NULL,NULL,NULL,'Abierto')",(f('conteo'),b['id'],s,stock(db,b['id'],s),seq,f('contador')))
     elif a in ('contar','recontar','ajustar'):
         j=one(db,'SELECT * FROM countjob WHERE id=?',(f('conteo'),))
         require(j['state'] in ('Abierto','Recontar','Revisar'),'El conteo está cerrado.')
-        # An intervening inventory event invalidates this pilot cut, even if the net balance returns to its starting value.
-        drift=db.execute("SELECT 1 FROM audit WHERE seq>? AND action IN ('aceptar','traslado','extraer','enviar','regresar','despachar','cancelar','liberar','ajustar','dividir','devolucion','salida') LIMIT 1",(j['stamp'],)).fetchone()
-        if drift:
-            db.execute("UPDATE countjob SET state='Corte vencido' WHERE id=?",(j['id'],));return 'Corte vencido por movimientos posteriores. Abra un nuevo conteo durante una pausa operativa.'
         if a=='contar':
             require(user==j['counter'] and j['state']=='Abierto','Se requiere el contador asignado y un conteo abierto.')
+        elif a=='recontar':
+            require(user!=j['counter'] and j['state']=='Recontar','Se requiere una segunda persona y una diferencia pendiente.')
+        else:
+            guard_role(role,'Jefatura');require(j['state']=='Revisar','Primero deben coincidir dos conteos independientes.')
+        if last_count_movement(db)>j['stamp']:
+            db.execute("UPDATE countjob SET state='Corte vencido' WHERE id=?",(j['id'],));return 'Corte vencido por movimientos posteriores. Abra un nuevo conteo durante una pausa operativa.'
+        if a=='contar':
             n=units(d,zero=True);state='Coincide' if n==j['baseline'] else 'Recontar'
             db.execute('UPDATE countjob SET physical=?,state=? WHERE id=?',(n,state,j['id']))
         elif a=='recontar':
-            require(user!=j['counter'] and j['state']=='Recontar','Se requiere una segunda persona y una diferencia pendiente.')
             n=units(d,zero=True);state='Revisar' if n==j['physical'] else 'Repetir corte'
             db.execute('UPDATE countjob SET checked_by=?,check_qty=?,state=? WHERE id=?',(user,n,state,j['id']))
         else:
-            guard_role(role,'Jefatura');require(j['state']=='Revisar','Primero deben coincidir dos conteos independientes.');f('motivo')
+            f('motivo')
+            require(getbag(db,j['bag'])['pos'] not in ('PREPARACION','PERSONALIZACION'),
+                    'Concilie las unidades de bultos comprometidos desde Pedidos.')
             require(j['physical']>=held(db,j['bag'],j['sku']),'Hay compromisos superiores al conteo. Concilie las reservas.')
             change(db,j['bag'],j['sku'],j['physical']-j['baseline']);finishbag(db,j['bag'],user)
             db.execute("UPDATE countjob SET state='Ajustado' WHERE id=?",(j['id'],))
@@ -247,7 +335,10 @@ REPORTS = {
         FROM item i JOIN bag b ON b.id=i.bag JOIN sku s ON s.id=i.sku LEFT JOIN
         (SELECT a.bag,l.sku,SUM(a.qty) AS res FROM allocation a JOIN line l ON l.id=a.line GROUP BY a.bag,l.sku) r ON r.bag=i.bag AND r.sku=i.sku
         WHERE b.state!='Cerrado' ORDER BY i.sku,b.entered,b.id""",
-    'Recepciones': "SELECT id AS Folio,bag AS Bulto,pos AS Posición,lot AS Lote,entered AS Fecha,lines AS Detalle,doc AS Soporte,CASE WHEN length(attachment)>0 THEN 'Sí' ELSE 'No' END AS PDF,author AS Registró,state AS Estado FROM receipt ORDER BY rowid DESC",
+    'Recepciones': """SELECT r.id AS Folio,r.bag AS Bulto,r.pos AS Posición,r.lot AS Lote,r.entered AS Fecha,
+        r.lines AS Detalle,r.doc AS Soporte,CASE WHEN length(r.attachment)>0 THEN 'Sí' ELSE 'No' END AS PDF,
+        r.author AS Registró,r.state AS Estado,f.reason AS Observación
+        FROM receipt r LEFT JOIN receipt_feedback f ON f.receipt=r.id ORDER BY r.rowid DESC""",
     'Pedidos': """SELECT l.ord AS Pedido,l.id AS Línea,l.sku AS SKU,l.requested AS Solicitado,
         COALESCE((SELECT SUM(a.qty) FROM allocation a WHERE a.line=l.id),0) AS Comprometido,sent AS Despachado,cancelled AS Cancelado FROM line l ORDER BY l.rowid DESC""",
     'Reservas y guías': """SELECT a.id AS Reserva,l.ord AS Pedido,a.line AS Línea,l.sku AS SKU,a.bag AS Bulto,a.qty AS Pendiente,a.stage AS Etapa,a.guide AS Guía

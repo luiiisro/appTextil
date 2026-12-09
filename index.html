@@ -1,1 +1,37 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Almacén textil · Producto terminado</title><link rel="stylesheet" href="/style.css"><script defer src="/ui.js"></script></head><body><header><div class="wordmark"><span class="mark" aria-hidden="true">▦</span> Almacén textil</div><div id="identity"></div></header><main><section id="auth" hidden><h1 id="authTitle">Acceso al almacén</h1><p id="intro"></p><form id="login"><label>Usuario<input name="usuario" required maxlength="60" autocomplete="username"></label><label>Contraseña<input name="clave" required type="password" maxlength="150"></label><label id="demoLabel" class="check"><input name="demo" type="checkbox" checked> Cargar un bulto de demostración con dos tallas</label><button id="loginBtn">Entrar</button></form></section><section id="work" hidden><nav id="tabs" aria-label="Secciones"></nav><div id="screen"></div></section><div id="msg" role="status" aria-live="polite" hidden></div></main></body></html>
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#173d36">
+  <title>Almacén textil · Producto terminado</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/ui.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#contenido">Saltar al contenido</a>
+  <header class="deskmast">
+    <div class="shell mast-content">
+      <span class="wordmark"><span class="mark" aria-hidden="true">▦</span> Almacén textil</span>
+      <div id="identity"></div>
+    </div>
+  </header>
+  <main id="contenido" class="shell" tabindex="-1">
+    <section id="auth" class="auth panel" hidden>
+      <h1 id="authTitle">Acceso al almacén</h1>
+      <p id="intro" class="muted"></p>
+      <form id="login">
+        <label>Usuario<input name="usuario" required maxlength="60" autocomplete="username"></label>
+        <label>Contraseña<input name="clave" required type="password" maxlength="150" autocomplete="current-password"></label>
+        <label id="demoLabel" class="check" hidden><input name="demo" type="checkbox"> Cargar datos de demostración</label>
+        <button id="loginBtn">Entrar</button>
+      </form>
+    </section>
+    <div id="work" class="workspace" hidden>
+      <nav id="tabs" aria-label="Secciones"></nav>
+      <section id="screen" aria-labelledby="screenTitle"></section>
+    </div>
+    <div id="msg" class="notice" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+  </main>
+</body>
+</html>
