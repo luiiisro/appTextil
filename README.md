@@ -6,6 +6,8 @@ Aplicación de inventario de producto terminado con interfaz en español para te
 
 Instale Python 3.8 o posterior. Descargue el código desde **Code → Download ZIP**, extraiga la carpeta y ejecute `python iniciar.py` en ella (en macOS y Linux, use `python3`). En Windows también puede abrir Abrir_en_Windows.bat. El navegador mostrará el formulario de la primera cuenta.
 
+En Windows de 64 bits, el ejecutable **AlmacenTextil_actualizado.exe** del paquete de entrega incluye Python. Guarda el inventario en `%LOCALAPPDATA%/AlmacenTextil/datos` y admite `ALMACEN_DATOS` para elegir otra carpeta. Cierre la versión anterior antes de abrir la nueva. Para usar el ejecutable en red, siga las instrucciones siguientes y sustituya `python iniciar.py` por `.\AlmacenTextil_actualizado.exe` en cada comando.
+
 ## Usar el teléfono en la misma red
 
 1. Conecte el teléfono y el equipo servidor a la misma red privada. En Windows, ejecute `ipconfig` y busque la dirección IPv4 del adaptador conectado.
